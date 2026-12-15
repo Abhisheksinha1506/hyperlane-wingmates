@@ -9,7 +9,7 @@ let pass = 0, fail = 0;
 function ok(n, c) { if (c) { pass++; console.log("  ok -", n); } else { fail++; console.log("  FAIL -", n); } }
 function step(s, i, n) { for (let k = 0; k < (n || 1); k++) SIM.step(s, i, DT); }
 
-console.log("ace-of-angels smoke test");
+console.log("hyperlane-wingmates smoke test");
 
 const s = SIM.newGame();
 ok("boots on fighter select", s.screen === "select");
