@@ -1,407 +1,82 @@
-/* Hyperlane Wingmates — canvas renderer: select/loadout menus, 3D dogfight, HUD.
-   Upgraded pass: layered starfield with nebula, glowing tracers, faction
-   ship sprites with engine trails, cockpit HUD, styled menus. */
+/* Hyperlane Wingmates — canvas renderer: hangar menus, chase-view dogfight, hyperspace tunnel. */
 (function () {
   const GF = (window.GF = window.GF || {});
   const DATA = GF.DATA, SIM = GF.SIM;
-  const FX = (window.FX = window.FX || {});
-  const V3 = {
-    sub: (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }),
-    dot: (a, b) => a.x * b.x + a.y * b.y + a.z * b.z,
-    len: (a) => Math.hypot(a.x, a.y, a.z),
-  };
-  const W = 960, H = 540, FOCAL = 520;
-  function forward(yaw, pitch) {
-    const cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const cy = Math.cos(yaw), sy = Math.sin(yaw);
-    return { x: sy * cp, y: sp, z: -cy * cp };
-  }
-  function project(cam, pos) {
-    const f = forward(cam.yaw, cam.pitch);
-    const r = { x: -f.z, y: 0, z: f.x };
-    const u = { x: r.y * f.z - r.z * f.y, y: r.z * f.x - r.x * f.z, z: r.x * f.y - r.y * f.x };
-    const d = V3.sub(pos, cam.pos);
-    const z = V3.dot(d, f);
-    if (z < 1) return null;
-    return { x: W / 2 + (V3.dot(d, r) / z) * FOCAL, y: H / 2 - (V3.dot(d, u) / z) * FOCAL, z,
-             sx: V3.dot(d, r), sy: V3.dot(d, u) };
-  }
-
-  // ---------- starfield ----------
-  function makeStars(s) {
-    s.stars = [];
-    let seed = 42;
-    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    for (let i = 0; i < 480; i++) {
-      const layer = i % 3; // 0 far, 1 mid, 2 near
-      s.stars.push({
-        x: (rnd() - 0.5) * (1400 + layer * 900),
-        y: (rnd() - 0.5) * (900 + layer * 500),
-        z: -(rnd() * (1400 + layer * 900) + 80),
-        s: layer === 2 ? (rnd() < 0.3 ? 2.4 : 1.6) : layer === 1 ? 1.2 : 0.9,
-        c: ["#8fa8d8", "#cfe4ff", "#ffd9a8", "#ffb0c8", "#ffffff"][Math.floor(rnd() * 5)],
-        tw: rnd() * Math.PI * 2,
-      });
-    }
-    // nebula blobs (screen-space, drawn behind stars)
-    s.nebulae = [];
-    for (let i = 0; i < 5; i++) {
-      s.nebulae.push({ x: rnd() * W, y: rnd() * H, r: 140 + rnd() * 220,
-        c: ["rgba(90,60,180,0.10)", "rgba(40,120,160,0.10)", "rgba(160,60,120,0.08)", "rgba(60,140,90,0.08)"][i % 4] });
-    }
-  }
-  function drawStars(s, ctx, cam) {
-    // nebula
-    for (const n of s.nebulae) {
-      const g = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r);
-      g.addColorStop(0, n.c); g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g; ctx.fillRect(n.x - n.r, n.y - n.r, n.r * 2, n.r * 2);
-    }
-    for (const st of s.stars) {
-      const p = project(cam, st);
-      if (!p) continue;
-      const tw = 0.65 + 0.35 * Math.sin(s.time * 2.4 + st.tw);
-      ctx.globalAlpha = Math.min(1, 200 / p.z) * tw;
-      ctx.fillStyle = st.c;
-      ctx.fillRect(p.x, p.y, st.s, st.s);
-      // cross sparkle on brightest near stars
-      if (st.s >= 1.6 && p.z < 300) {
-        ctx.globalAlpha *= 0.5;
-        ctx.fillRect(p.x - st.s, p.y + st.s / 2 - 0.5, st.s * 3, 1);
-        ctx.fillRect(p.x + st.s / 2 - 0.5, p.y - st.s, 1, st.s * 3);
-      }
-    }
-    ctx.globalAlpha = 1;
-  }
+  const W = 960, H = 540, CY = H / 2 - 40, FONT = "'Arial Rounded MT Bold','Trebuchet MS',sans-serif", INK = "#1a0a30";
+  const say = (c, str, x, y, o) => FX.text(c, str, x, y, Object.assign({ font: FONT, line: INK, width: 5 }, o));
+  const tidy = str => str.replace(/ — (\w)/g, (m, c) => ". " + c.toUpperCase());
+  // sky per sector: base gradient, cloud colours, planet colours
+  const SKY = [[["#1c0c44", "#4a1c78", "#8a2c7c"], ["#c83a9a", "#5a3ad8", "#ff7a5a"], ["#ffe0a0", "#f08a5a", "#8a2c5c"]], [["#2a0a24", "#7a1c34", "#c8502c"], ["#ff8a3a", "#d82c5a", "#ffc24a"], ["#a0f0e0", "#3a9ab0", "#1c3a6a"]], [["#080c34", "#1c2a78", "#4a4ab8"], ["#3a8aff", "#8a4aff", "#5ae0ff"], ["#f4e0ff", "#b07ae8", "#4a2480"]]];
+  let prev = null, MODELS = {}, hurt = 0, lean = 0, lastYaw = 0;
 
   // ---------- ships ----------
-  function drawShip(ctx, p, ship, isPlayer, time) {
-    const big = ship.hitR > 9, mid = ship.hitR > 6;
-    const base = big ? 30 : mid ? 15 : 11;
-    const sc = FOCAL / Math.max(30, p.z);
-    const s = Math.max(3, base * sc * 0.09);
-    ctx.save(); ctx.translate(p.x, p.y);
-    const rollA = (isPlayer ? ship.roll : Math.atan2(p.sx, -p.sy)) * 0.4;
-    ctx.rotate(rollA);
-    const col = ship.faction === "player" ? "#7fd4ff" : ship.kind === "ace" ? "#ffd24d" : "#ff5a4d";
-    // engine glow
-    const eng = (0.6 + 0.4 * Math.sin(time * 20 + ship.id * 3)) * (ship.speed > 15 ? 1 : 0.3);
-    ctx.fillStyle = ship.afterburn ? `rgba(102,224,255,${0.8 * eng})` : `rgba(255,144,64,${0.7 * eng})`;
-    ctx.beginPath(); ctx.arc(0, s * (big ? 1.5 : 1.25), (big ? 3.5 : 2.2) * eng + 1, 0, 7); ctx.fill();
-    // hull silhouette
-    ctx.fillStyle = col + "33";
-    ctx.strokeStyle = col; ctx.lineWidth = Math.max(1, s * 0.12);
-    ctx.beginPath();
-    if (big) { // gunship: broad armored hull
-      ctx.moveTo(0, -s * 1.8); ctx.lineTo(s * 0.75, s * 0.35); ctx.lineTo(s * 1.05, s * 1.35);
-      ctx.lineTo(s * 0.32, s * 1.05); ctx.lineTo(-s * 0.32, s * 1.05); ctx.lineTo(-s * 1.05, s * 1.35);
-      ctx.lineTo(-s * 0.75, s * 0.35); ctx.closePath();
-      // wing cannons
-      ctx.moveTo(-s * 0.9, s * 0.8); ctx.lineTo(-s * 1.25, s * 1.5);
-      ctx.moveTo(s * 0.9, s * 0.8); ctx.lineTo(s * 1.25, s * 1.5);
-    } else { // fighter: swept delta
-      ctx.moveTo(0, -s * 1.75); ctx.lineTo(s * 0.6, s * 0.75); ctx.lineTo(0, s * 0.35);
-      ctx.lineTo(-s * 0.6, s * 0.75); ctx.closePath();
-      if (mid) { ctx.moveTo(-s * 0.5, s * 0.5); ctx.lineTo(-s * 0.85, s * 1.1); ctx.moveTo(s * 0.5, s * 0.5); ctx.lineTo(s * 0.85, s * 1.1); }
-    }
-    ctx.fill(); ctx.stroke();
-    // cockpit dot
-    ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(0, -s * 0.55, Math.max(1.2, s * 0.1), 0, 7); ctx.fill();
-    // damage smoke when hull low
-    const hullFrac = ship.hull / (ship.hullMax || ship.hull || 1);
-    if (hullFrac < 0.35 && ship.alive !== false) {
-      ctx.fillStyle = "rgba(60,60,60,0.55)";
-      for (let i = 0; i < 3; i++) {
-        const ph = (time * 1.5 + i * 0.33 + ship.id * 0.1) % 1;
-        ctx.globalAlpha = (1 - ph) * 0.5;
-        ctx.beginPath();
-        ctx.arc(Math.sin(time * 3 + i) * s * 0.4, -s * 1.2 - ph * s * 2, (1.5 + ph * 3) * s * 0.14 + 0.8, 0, 7);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-    }
-    ctx.restore();
+  function shipModel(role, seed) {
+    const F = FLY, q = FX.rnd(seed * 3.1 + 1), eng = (x, y, z, r) => F.both(F.shift(F.loft("d", [[-3, r, r], [2, r * 1.15, r * 1.15], [4, r * 0.6, r * 0.6]], 6), x, y, z)), fins = (x, h, z, out) => F.both(F.slab("c", [[x, 0.8, z + 2.6], [x + out, h, z - 2], [x + out, h, z - 4], [x, 0.8, z - 2]], 0.28, [1, 0, 0])), glass = (y, z, k) => F.shift(F.loft("g", [[-2, 0.9 * k, 0.5 * k], [0.5, 1.1 * k, 1 * k], [3.4, 0.4 * k, 0.2 * k]], 6), 0, y, z), body = (l, w, h) => F.loft(["b", "a", "a", "b"], [[-l * 0.75, w * 0.6, h * 0.7], [-l * 0.4, w, h], [l * 0.15, w * 0.95, h], [l * 0.6, w * 0.5, h * 0.5], [l, 0.2, 0.2]]), wing = (c, p, t) => F.both(F.slab(c, p, t || 0.35)), lamp = (x, y, z, r) => [[x, y, z, r, "#5ae0ff"], [-x, y, z, r, "#5ae0ff"]];
+    const make = {
+      dogfighter: () => ({ faces: [...body(10, 2, 1.7), ...glass(1.4, 1, 1), ...wing("b", [[1.6, 0, 3], [9, -0.6, -4 - q * 2], [9, -0.6, -7], [1.6, 0, -6]]), ...wing("a", [[8.2, -0.5, 0], [9.6, -0.6, -1], [9.6, -0.6, -8], [8.2, -0.5, -7]], 0.6), ...fins(1.6, 4.6, -5, 1.6), ...eng(2.6, 0, -6, 1)], lamps: lamp(2.6, 0, -9.4, 4.6) }),
+      scout: () => ({ faces: [...body(12, 1.5, 1.3), ...glass(1, 1, 0.9), ...wing("b", [[1.2, 0, -3], [7, 0.4, 4 + q * 2], [7.6, 0.4, 3], [2, 0, -7]]), ...F.slab("c", [[0, 1, -2], [0, 4.6, -7], [0, 4.6, -9], [0, 1, -7]], 0.28, [1, 0, 0]), ...F.shift(F.loft("d", [[-3, 1.2, 1.2], [1, 1.3, 1.3]], 6), 0, 0, -7)], lamps: [[0, 0, -10.6, 5, "#5ae0ff"]] }),
+      heavy: () => ({ faces: [...F.loft(["b", "a", "a", "b"], [[-9, 2.6, 2], [-6, 4, 3], [2, 4, 2.8], [7, 2.4, 1.8], [9, 1, 0.8]], 8), ...glass(2.4, 2, 1.2), ...wing("b", [[3, 0, 3], [8, -0.4, 0], [8, -0.4, -7], [3, 0, -7]], 0.8), ...F.both(F.shift(F.loft(["d", "c"], [[-5, 1.2, 1.2], [4, 1.4, 1.4], [8, 0.5, 0.5]], 6), 8.6, -0.5, 0)), ...fins(2.4, 5 + q, -5, 0.4), ...eng(2, 0, -8, 1.5)], lamps: lamp(2, 0, -11.6, 6) }),
+      stealth: () => ({ faces: [...F.slab("a", [[0, 0.4, 11], [3, 0.2, 4], [10, -0.4, -5 - q], [6, 0, -4.4], [3.4, 0, -7], [0, 0.4, -5], [-3.4, 0, -7], [-6, 0, -4.4], [-10, -0.4, -5 - q], [-3, 0.2, 4]], 0.6), ...F.shift(F.loft("b", [[-5, 1.4, 0.6], [0, 1.8, 1.2], [6, 0.6, 0.4]], 6), 0, 0.9, 0), ...glass(1.7, 1, 0.8), ...fins(4.4, 3, -3, 1.6)], lamps: lamp(2.4, 0.2, -6.6, 4) }),
+      bomber: () => ({ faces: [...body(10, 2.8, 2.4), ...glass(2, 3, 1.1), ...wing("b", [[2, 0, 3], [11, 0.6, 0], [11, 0.6, -3.4], [2, 0, -4]], 0.45), ...F.both(F.shift(F.loft(["d", "c"], [[-3, 0.9, 0.9], [2, 1, 1], [4, 0.3, 0.3]], 6), 5.4, -1.4, 0)), ...F.both(F.shift(F.loft(["d", "c"], [[-3, 0.9, 0.9], [2, 1, 1], [4, 0.3, 0.3]], 6), 8.4, -1, -1)), ...fins(1.8, 4.4, -6, 2), ...eng(2, 0, -7, 1.2)], lamps: lamp(2, 0, -10.6, 5) }),
+      assassin: () => ({ faces: [...body(9, 1.8, 1.6), ...glass(1.3, 0, 1), ...wing("b", [[1.4, 0, -1], [6 + q, 0.4, 2], [5, 0, 11], [8.4, 0.8, 1], [8, 0.8, -4], [1.6, 0, -6]], 0.4), ...fins(1.4, 4, -5, 3), ...eng(1.6, 0, -6, 1)], lamps: lamp(1.6, 0, -9.4, 4.6) }),
+      support: () => ({ faces: [...body(9, 1.8, 1.6), ...glass(1.3, 1, 1), ...Array.from({ length: 10 }, (_, i) => { const a = i / 10 * FX.TAU, b = (i + 1) / 10 * FX.TAU, R = 7, r = 5.6, p = (w, k, z) => [Math.cos(w) * k, Math.sin(w) * k * 0.62, z]; return F.slab(i % 2 ? "c" : "a", [p(a, R, -3), p(b, R, -3), p(b, r, -3), p(a, r, -3)], 0.7, [0, 0, 1]); }).flat(), ...wing("b", [[1.6, 0, 0], [5.8, 0, -2], [5.8, 0, -4], [1.6, 0, -4]]), ...eng(1.4, 0, -6, 0.9)], lamps: lamp(1.4, 0, -9.4, 4.4) }),
+      controller: () => ({ faces: [...F.loft(["b", "a", "a"], [[-6, 1.4, 1], [-3, 5, 1.6], [2, 5, 1.6], [5, 2, 1]], 8), ...glass(1.6, 0, 1.2), ...F.both(F.slab("c", [[3, 0, 2], [5.4, 0, 1], [5.8, 0, 9], [3.6, 0, 11 + q]], 0.5)), ...wing("b", [[4, 0, 0], [9, 1.6, -3], [9, 1.6, -6], [4, 0, -4]]), ...eng(2, 0, -5, 1)], lamps: lamp(2, 0, -8.6, 4.6) }),
+      tank: () => ({ faces: [...F.loft(["d", "a", "a", "b"], [[-8, 3, 2.4], [-5, 4.4, 3.4], [3, 4.4, 3.2], [7, 2.8, 2]], 6), ...glass(2.8, 1, 1.2), ...F.both([...F.slab("b", [[5, -3, 5], [7, -2, 5], [7, 3, 4], [5, 4, 3]], 4, [0, 0, 1]), ...F.slab("c", [[6, 4, 3], [7, 4, 3], [7, 5.4, -4], [6, 5.4, -4]], 0.5)]), ...eng(2.4, 0, -7, 1.6)], lamps: lamp(2.4, 0, -11, 6) }),
+    };
+    return (make[role] || make.dogfighter)();
   }
+  const HULL = { vanguard: ["#e6f2ff", "#3a94f0", "#ffb03a"], helios: ["#fff2cc", "#f0a82a", "#d8482c"], krait: ["#f0d8d4", "#d83a3a", "#4a2030"], umbra: ["#eadcff", "#9a5af0", "#5ae0d0"] };
+  const colors = c => ({ a: c[0], b: c[1], c: c[2], d: "#4a4468", g: "#3ac8e8" });
+  function own(id) { return MODELS[id] = MODELS[id] || shipModel(SIM.fighterById(id).role, DATA.fighters.findIndex(f => f.id === id)); }
+  const FOE = { drone: ["controller", colors(["#ff9a6a", "#c83a2c", "#ffd24a"]), 0.62], fighter: ["assassin", colors(["#f0685a", "#8c2438", "#ffb04a"]), 0.82], heavy: ["tank", colors(["#c8505c", "#6c2444", "#ff8a3a"]), 1.7], ace: ["dogfighter", colors(["#ffe27a", "#3a2c4c", "#ff3a6a"]), 1.05] };
+  function foeModel(kind) { return MODELS["foe" + kind] = MODELS["foe" + kind] || shipModel(FOE[kind][0], 7); }
 
-  function bar(ctx, x, y, w, h, frac, color, label, rightLabel) {
-    // panel
-    ctx.fillStyle = "rgba(6,10,20,0.72)"; ctx.fillRect(x - 4, y - 3, w + 8, h + 9);
-    ctx.strokeStyle = "rgba(127,212,255,0.25)"; ctx.lineWidth = 1;
-    ctx.strokeRect(x - 4.5, y - 3.5, w + 9, h + 10);
-    // track + fill with gradient
-    ctx.fillStyle = "rgba(255,255,255,0.08)"; ctx.fillRect(x, y, w, h);
-    const f = Math.max(0, Math.min(1, frac));
-    if (f > 0) {
-      const g = ctx.createLinearGradient(x, 0, x + w, 0);
-      g.addColorStop(0, color); g.addColorStop(1, shade(color, 40));
-      ctx.fillStyle = g; ctx.fillRect(x, y, w * f, h);
-      ctx.fillStyle = "rgba(255,255,255,0.18)"; ctx.fillRect(x, y, w * f, h / 2);
-    }
-    ctx.fillStyle = "#fff"; ctx.font = "bold 9px monospace";
-    ctx.fillText(label, x + 4, y + h - 1.5);
-    if (rightLabel) { ctx.textAlign = "right"; ctx.fillText(rightLabel, x + w - 3, y + h - 1.5); ctx.textAlign = "left"; }
-  }
-  function shade(hex, amt) {
-    const n = parseInt(hex.slice(1), 16);
-    const r = Math.min(255, (n >> 16) + amt), g = Math.min(255, ((n >> 8) & 255) + amt), b = Math.min(255, (n & 255) + amt);
-    return `rgb(${r},${g},${b})`;
-  }
+  // ---------- sky ----------
+  function planet(g, c) { const R = 150; g.translate(300, 200); const ring = (a, b) => { for (const [r, w, col] of [[232, 16, c[0]], [206, 22, c[1]], [264, 7, c[0]]]) { g.save(); g.scale(1, 0.26); g.beginPath(); g.arc(0, 0, r, a, b); g.restore(); g.strokeStyle = col; g.globalAlpha = 0.75; g.lineWidth = w * 0.5; g.stroke(); g.globalAlpha = 1; } }; g.rotate(-0.22); ring(Math.PI, FX.TAU); g.save(); FX.disc(g, 0, 0, R); g.clip(); g.fillStyle = FX.fade(g, -R, -R, R, R, c); g.fillRect(-R, -R, R * 2, R * 2); for (let i = 0; i < 11; i++) { g.fillStyle = i % 2 ? "rgba(255,255,255,.2)" : "rgba(40,0,50,.16)"; g.beginPath(); g.ellipse(0, -R + i * 30, R * 1.2, 9 + (i % 3) * 4, 0, 0, FX.TAU); g.fill(); } FX.disc(g, 50, 40, 26, 13); g.fillStyle = "rgba(255,255,255,.35)"; g.fill(); g.beginPath(); g.rect(-R, -R, R * 2, R * 2); g.arc(-50, -56, R * 1.1, 0, FX.TAU, true); g.fillStyle = "rgba(20,0,50,.5)"; g.fill(); g.restore(); ring(0, Math.PI); }
+  function sky(ctx, v, n) { const k = SKY[n % 3]; ctx.fillStyle = FX.fade(ctx, 0, v.y, 0, v.y + v.h, k[0]); ctx.fillRect(v.x - 80, v.y - 80, v.w + 160, v.h + 160); [[-1, 0.2, -1], [0.5, -0.4, -1], [0, 0.5, -1], [1, 0, 0.3], [-1, -0.2, 0.4], [0.2, 0.2, 1], [0, 1, 0.1], [0, -1, 0.1]].forEach((d, i) => { const p = FLY.far(d); if (p) { FX.glow(ctx, p.x, p.y, 340, k[1][i % 3], 0.5); FX.glow(ctx, p.x + 90, p.y - 40, 160, k[1][(i + 1) % 3], 0.5); } }); FLY.stars(ctx, 800, v.t, "#ffd0f0"); const s = FLY.far([0.75, 0.42, -1]); if (s) { FX.glow(ctx, s.x, s.y, 190, "#fff0c0", 1); FX.disc(ctx, s.x, s.y, 19); ctx.fillStyle = "#fff"; ctx.fill(); } const p = FLY.far([-0.62, 0.14, -1]); if (p) ctx.drawImage(FX.layer("planet" + n, 600, 400, g => planet(g, k[2]), 1.5), p.x - 300, p.y - 200, 600, 400); }
+  function tunnel(ctx, v, k) { const t = v.t; ctx.save(); ctx.globalAlpha = Math.min(1, k * 2); ctx.fillStyle = "#1a0840"; ctx.fillRect(v.x, v.y, v.w, v.h); ctx.translate(W / 2, CY); for (let i = 0; i < 12; i++) { const z = ((i / 12 + t * 0.9) % 1), r = 20 * Math.pow(40, z); ctx.globalAlpha = Math.min(1, k * 2) * z; ctx.strokeStyle = i % 2 ? "#c85aff" : "#5ad8ff"; ctx.lineWidth = 2 + z * 16; const q = []; for (let j = 0; j < 8; j++) { const a = j / 8 * FX.TAU + t * 0.6 + z; q.push(Math.cos(a) * r, Math.sin(a) * r * 0.8); } FX.poly(ctx, q); ctx.stroke(); } ctx.globalCompositeOperation = "lighter"; for (let i = 0; i < 80; i++) { const a = FX.rnd(i) * FX.TAU, z = (FX.rnd(i + 7) + t * (0.8 + FX.rnd(i + 3))) % 1, r = 14 * Math.pow(60, z); ctx.globalAlpha = Math.min(1, k * 2) * z; ctx.strokeStyle = ["#fff", "#ff8ae0", "#8ae8ff"][i % 3]; ctx.lineWidth = 1 + z * 3; ctx.beginPath(); ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r * 0.8); ctx.lineTo(Math.cos(a) * r * 1.5, Math.sin(a) * r * 1.2); ctx.stroke(); } ctx.globalAlpha = 1; FX.glow(ctx, 0, 0, 120, "#fff", 0.9); ctx.restore(); }
 
-  function render(s, ctx) {
-    ctx.fillStyle = "#030612"; ctx.fillRect(0, 0, W, H);
-    if (["select", "loadout"].includes(s.screen)) { drawSetup(s, ctx); return; }
-    const cam = s.player;
-    if (!s.stars) makeStars(s);
-    drawStars(s, ctx, cam);
-    if (s.screen === "play" || s.screen === "dead" || s.screen === "victory") {
-      const shake = s.shake * 6, ox = (Math.random() - 0.5) * shake, oy = (Math.random() - 0.5) * shake;
-      // warp streaks — radial burst
-      if (s.warp > 0) {
-        ctx.save();
-        ctx.globalCompositeOperation = "lighter";
-        ctx.strokeStyle = "#7fd4ff"; ctx.globalAlpha = Math.min(1, s.warp) * 0.8;
-        ctx.lineWidth = 1.5;
-        for (let i = 0; i < 80; i++) {
-          const a = (i / 80) * Math.PI * 2 + s.time;
-          const r0 = 60 + (1.6 - s.warp) * 400, r1 = r0 + 200 + s.warp * 500;
-          ctx.beginPath();
-          ctx.moveTo(W / 2 + Math.cos(a) * r0 * 0.55, H / 2 + Math.sin(a) * r0 * 0.38);
-          ctx.lineTo(W / 2 + Math.cos(a) * r1 * 0.55, H / 2 + Math.sin(a) * r1 * 0.38);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-      // projectiles — glowing tracers
-      ctx.save(); ctx.globalCompositeOperation = "lighter";
-      for (const pr of s.projectiles) {
-        const p = project(cam, pr.pos);
-        if (!p) continue;
-        const tx = p.x + ox, ty = p.y + oy;
-        ctx.strokeStyle = pr.color; ctx.lineWidth = 3;
-        ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx, ty - 22); ctx.stroke();
-        ctx.globalAlpha = 0.9; ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx, ty - 9); ctx.stroke();
-        ctx.fillStyle = "#fff";
-        ctx.beginPath(); ctx.arc(tx, ty, 1.8, 0, 7); ctx.fill();
-      }
-      ctx.restore(); ctx.globalAlpha = 1;
-      // enemies far→near
-      const list = s.enemies.filter(e => e.alive).map(e => ({ e, p: project(cam, e.pos) })).filter(x => x.p).sort((a, b) => b.p.z - a.p.z);
-      for (const { e, p } of list) drawShip(ctx, p, e, false, s.time);
-      // particles — additive sparks
-      ctx.save(); ctx.globalCompositeOperation = "lighter";
-      for (const pt of s.particles) {
-        const p = project(cam, pt.pos);
-        if (!p) continue;
-        const a = 1 - pt.t / pt.life;
-        ctx.globalAlpha = a;
-        ctx.fillStyle = pt.color;
-        ctx.beginPath(); ctx.arc(p.x + ox, p.y + oy, pt.size * (0.5 + a), 0, 7); ctx.fill();
-      }
-      ctx.restore(); ctx.globalAlpha = 1;
-      drawShipFrame(ctx, s);
-      drawHUD(s, ctx);
-      drawOverlay(s, ctx);
-    }
+  // ---------- battle ----------
+  function react(s) {
+    if (!prev || prev.p !== s.player) { prev = { p: s.player, foes: new Map(), hp: 1e9, hits: s.stats.hits, flash: 0, wave: "", waveT: 0 }; FLY.clear(); FX.clear(); hurt = 0; lastYaw = s.player.yaw; } for (const [e] of prev.foes) if (!e.alive || !s.enemies.includes(e)) { FLY.boom(e.pos, e.hitR, e.kind === "ace" ? "#ffe27a" : "#ff8a5a"); prev.foes.delete(e); } for (const e of s.enemies) { const hp = e.hull + e.shield + e.armor; if (prev.foes.has(e) && hp < prev.foes.get(e)) FX.mem(e).hit = 0.15; prev.foes.set(e, hp); } const p = s.player, hp = p.hull + p.armor + p.shield; if (hp < prev.hp - 0.01 && prev.hp < 1e8) hurt = 0.45; prev.hp = hp; if (s.stats.hits > prev.hits) prev.flash = 0.18; prev.hits = s.stats.hits; const key = s.sectorIdx + "/" + s.waveIdx; if (s.warp <= 0 && prev.wave !== key) { prev.wave = key; prev.waveT = 2.2; }
   }
-
-  function drawShipFrame(ctx, s) {
-    const cx = W / 2, cy = H / 2;
-    // wingtip markers
-    ctx.strokeStyle = "rgba(127,212,255,0.5)"; ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(cx - 26, cy + 34); ctx.lineTo(cx - 14, cy + 18); ctx.lineTo(cx, cy + 26);
-    ctx.lineTo(cx + 14, cy + 18); ctx.lineTo(cx + 26, cy + 34);
-    ctx.stroke();
-    // roll bar
-    ctx.save(); ctx.translate(cx, cy + 38); ctx.rotate(-s.player.roll * 0.5);
-    ctx.strokeStyle = "#7fd4ff"; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(-14, 0); ctx.lineTo(14, 0); ctx.stroke();
-    ctx.fillStyle = "#7fd4ff";
-    ctx.beginPath(); ctx.arc(0, 0, 2, 0, 7); ctx.fill();
-    ctx.restore();
-    // reticle
-    ctx.strokeStyle = "rgba(255,255,255,0.5)"; ctx.lineWidth = 1;
-    ctx.strokeRect(cx - 8, cy - 8, 16, 16);
-    ctx.beginPath(); ctx.moveTo(cx - 12, cy); ctx.lineTo(cx - 8, cy); ctx.moveTo(cx + 8, cy); ctx.lineTo(cx + 12, cy);
-    ctx.moveTo(cx, cy - 12); ctx.lineTo(cx, cy - 8); ctx.moveTo(cx, cy + 8); ctx.lineTo(cx, cy + 12); ctx.stroke();
+  function battle(ctx, s, v) {
+    const p = s.player, shake = v.calm ? 0 : s.shake * 8, t = v.t; react(s); const rate = v.dt > 0 ? (p.yaw - lastYaw) / v.dt : 0; lastYaw = p.yaw; lean += (FX.clamp(rate * 0.4, -0.7, 0.7) - lean) * FX.ease(6); FLY.look(p.pos, p.yaw, p.pitch, W / 2, CY); ctx.save(); ctx.translate(W / 2 + (Math.random() - 0.5) * shake, CY + (Math.random() - 0.5) * shake); ctx.rotate(-p.roll * 0.4 - lean * 0.1); ctx.scale(1.06, 1.06); ctx.translate(-W / 2, -CY); sky(ctx, v, s.sectorIdx); FLY.dust(ctx, p.speed, "#ffe4fa");
+    const list = s.enemies.filter(e => e.alive).map(e => ({ e, q: FLY.at(e.pos) })).filter(x => x.q).sort((a, b) => b.q.z - a.q.z); for (const { e, q } of list) { const m = FX.mem(e), f = FOE[e.kind], px = e.hitR * FLY.FOCAL / q.z; m.hit = Math.max(0, (m.hit || 0) - v.dt); FLY.model(ctx, foeModel(e.kind), { pos: e.pos, yaw: e.yaw, pitch: e.pitch, roll: Math.sin(t * 1.5 + e.hitR + e.pos.y * 0.02) * 0.4, scale: f[2] * Math.max(1, 8 / px), colors: f[1], flash: m.hit > 0 ? 0.6 : 0, ink: "#240a24", lampColor: e.kind === "ace" ? "#ffe27a" : "#ff5a6a" }); if (e.kind === "ace") say(ctx, e.name, q.x, q.y - px - 24, { size: 14, color: "#ffe27a" }); }
+    FLY.shots(ctx, s.projectiles, 8); FLY.explosions(ctx, s.particles); FX.particles(ctx); if (s.screen === "play" && s.target && s.target.alive && s.warp <= 0) FLY.marker(ctx, s.target, s.target.hitR * 1.3, FONT); ctx.restore(); if (s.warp > 0) tunnel(ctx, v, s.warp);
+    if (p.alive && s.screen === "play") { const bob = Math.sin(t * 2) * 0.25, at = FLY.ahead(lean * 2.5, -10.5 + bob, 46); if (p.decoyT > 0) { const q = FLY.at(at); ctx.strokeStyle = "#8affd0"; ctx.lineWidth = 3; ctx.globalAlpha = 0.5 + Math.sin(t * 14) * 0.3; FX.disc(ctx, q.x, q.y, 128, 58); ctx.stroke(); ctx.globalAlpha = 1; } const f = SIM.fighterById(s.fighterId), hot = p.afterburn || p.boostT > 0 || s.warp > 0; FLY.model(ctx, own(s.fighterId), { pos: at, yaw: p.yaw + lean * 0.28, pitch: p.pitch - 0.02, roll: -lean * 0.9 - p.roll * 0.5, scale: 0.92, colors: colors(HULL[f.nation]), ink: INK, flash: hurt > 0.3 ? 0.5 : 0, lamp: (hot ? 1.1 : 0.4 + p.throttle / 320) + Math.random() * 0.2, lampColor: hot ? "#ffb05a" : "#5ae0ff" }); }
   }
-
-  function drawHUD(s, ctx) {
-    const p = s.player, sec = DATA.sectors[s.sectorIdx];
-    const bx = 16;
-    // left status cluster
-    bar(ctx, bx, H - 128, 190, 12, p.hull / p.hullMax, "#ff5040", `HULL ${Math.ceil(p.hull)}`, `${Math.round(100 * p.hull / p.hullMax)}%`);
-    bar(ctx, bx, H - 112, 190, 12, p.armor / p.armorMax, "#ffb040", `ARMOR ${Math.ceil(p.armor)}`);
-    bar(ctx, bx, H - 96, 190, 12, p.shield / p.shieldMax, "#40c0ff", `SHLD ${Math.ceil(p.shield)}`);
-    bar(ctx, bx, H - 80, 190, 10, p.throttle / 100, p.afterburn || (p.boostT > 0) ? "#66e0ff" : "#40ff90", `THR ${Math.round(p.throttle)}`);
-    // devices
-    let dy = H - 60;
-    ctx.font = "10px monospace";
-    for (const d of s.devices) {
-      const on = d === "repair" ? p.repairOn : d === "overdrive" ? p.boostT > 0 : d === "decoy" ? p.decoyT > 0 : false;
-      ctx.fillStyle = on ? "#ffe9a0" : "#567";
-      ctx.fillText(`[${s.devices.indexOf(d) + 1}] ${DATA.devices[d].name}${on ? " ON" : ""}`, bx, dy);
-      dy += 14;
-    }
-    // weapons right panel
-    const wx = W - 210;
-    ctx.fillStyle = "rgba(6,10,20,0.6)"; ctx.fillRect(wx - 10, 26, 200, p.weapons.length * 16 + 34);
-    ctx.strokeStyle = "rgba(127,212,255,0.2)"; ctx.strokeRect(wx - 10.5, 25.5, 201, p.weapons.length * 16 + 35);
-    ctx.fillStyle = "#fff"; ctx.font = "bold 11px monospace";
-    ctx.fillText("WEAPONS", wx, 40);
-    p.weapons.forEach((w, i) => {
-      const wd = DATA.weapons[w];
-      const ammo = wd.ammo !== undefined ? `  ammo ${p.ammo[w] !== undefined ? p.ammo[w] : "∞"}` : "";
-      ctx.fillStyle = i === (p.wpnIdx % p.weapons.length) ? "#ffe9a0" : "#9cf";
-      ctx.fillText(`${i === 0 ? "A" : i === 1 ? "B" : "C"} ${wd.name}${ammo}`, wx, 56 + i * 16);
-    });
-    if (s.target && s.target.alive) {
-      const tp = project(cam, s.target.pos);
-      ctx.fillStyle = "#ffd040"; ctx.font = "bold 12px monospace";
-      ctx.fillText(`TGT ▸ ${s.target.name}`, wx, 56 + p.weapons.length * 16 + 10);
-      if (tp) {
-        const pulse = 1 + Math.sin(s.time * 6) * 0.08;
-        ctx.strokeStyle = "#ffd040"; ctx.lineWidth = 1.5;
-        ctx.strokeRect(tp.x - 13 * pulse, tp.y - 9 * pulse, 26 * pulse, 18 * pulse);
-        ctx.fillStyle = "#ffd040"; ctx.font = "10px monospace";
-        ctx.fillText(`${Math.round(V3.len(V3.sub(p.pos, s.target.pos)))}m`, tp.x - 13, tp.y - 14);
-      }
-    }
-    // top center banner
-    ctx.fillStyle = "#fff"; ctx.font = "bold 15px monospace"; ctx.textAlign = "center";
-    ctx.fillText(`SCORE ${s.score}`, W / 2, 26);
-    ctx.font = "11px monospace"; ctx.fillStyle = "#9cf";
-    ctx.fillText(`${sec.name} — wave ${s.waveIdx + 1}/${sec.waves.length} — hostiles ${SIM.aliveEnemies(s).length}`, W / 2, 44);
-    ctx.textAlign = "left";
-    // speed bottom-right with arc
-    ctx.fillStyle = "rgba(6,10,20,0.6)"; ctx.fillRect(W - 110, H - 78, 100, 64);
-    ctx.strokeStyle = "rgba(127,212,255,0.2)"; ctx.strokeRect(W - 110.5, H - 78.5, 101, 65);
-    ctx.fillStyle = "#fff"; ctx.font = "bold 22px monospace"; ctx.textAlign = "right";
-    ctx.fillText(`${Math.round(p.speed * 3.6)}`, W - 20, H - 40);
-    ctx.font = "10px monospace"; ctx.fillStyle = "#9cf"; ctx.fillText("km/h", W - 20, H - 24);
-    ctx.textAlign = "left";
-    if (s.msg) {
-      ctx.fillStyle = "#ffe9a0"; ctx.font = "bold 13px monospace"; ctx.textAlign = "center";
-      ctx.fillText(s.msg, W / 2, H - 16); ctx.textAlign = "left";
-    }
+  function panel(ctx, x, y, w, h) { FX.box(ctx, x, y, w, h, 14); FX.ink(ctx, "rgba(44,22,86,.82)", 3, INK); ctx.strokeStyle = "rgba(255,200,255,.35)"; ctx.lineWidth = 1.5; FX.box(ctx, x + 4, y + 4, w - 8, h - 8, 11); ctx.stroke(); }
+  function hud(ctx, s, v) {
+    const p = s.player, b = v.y + v.h, l = Math.max(v.x, -110) + 12, r = Math.min(v.x + v.w, W + 110) - 12, cx = W / 2; if (s.warp <= 0) { prev.flash = Math.max(0, prev.flash - v.dt); for (const [c, w] of [[INK, 5.5], [prev.flash > 0 ? "#ff7a5a" : "#ffe9ff", 2.6]]) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); for (let i = 0; i < 3; i++) { const a = i * FX.TAU / 3 - Math.PI / 2; ctx.moveTo(cx + Math.cos(a - 0.6) * 19, CY + Math.sin(a - 0.6) * 19); ctx.arc(cx, CY, 19, a - 0.6, a + 0.6); ctx.moveTo(cx + Math.cos(a) * 19, CY + Math.sin(a) * 19); ctx.lineTo(cx + Math.cos(a) * 27, CY + Math.sin(a) * 27); } ctx.stroke(); } FX.disc(ctx, cx, CY, 2.4); ctx.fillStyle = "#fff"; ctx.fill(); }
+    const nd = s.devices.length, top = b - 100 - nd * 20; panel(ctx, l, top - 8, 226, 100 + nd * 20); const row = (i, n, val, pct, c) => { const y = top + 11 + i * 20; say(ctx, n, l + 12, y, { size: 12, align: "left", width: 3 }); FX.bar(ctx, l + 70, y - 6, 106, 13, pct, c); say(ctx, val, l + 214, y, { size: 12, align: "right", width: 3 }); }; row(0, "Shield", Math.ceil(p.shield), p.shield / p.shieldMax, ["#8af0ff", "#2a8ae0"]); row(1, "Armor", Math.ceil(p.armor), p.armor / p.armorMax, ["#ffe08a", "#f09a2a"]); row(2, "Hull", Math.ceil(p.hull), p.hull / p.hullMax, ["#ff9ac0", "#e0306a"]); row(3, "Throttle", Math.round(p.throttle), p.throttle / 100, ["#a0ffc0", "#2aa86a"]); s.devices.forEach((d, i) => { const on = d === "repair" ? p.repairOn : d === "overdrive" ? p.boostT > 0 : d === "decoy" ? p.decoyT > 0 : false; say(ctx, `${i + 1}  ${DATA.devices[d].name}${on ? " (on)" : ""}`, l + 12, top + 91 + i * 20, { size: 12, align: "left", width: 3, color: on ? "#ffe27a" : "#e0d0ff" }); });
+    const n = p.weapons.length, wi = p.wpnIdx % n, hh = 30 + n * 20; panel(ctx, r - 236, b - hh - 28, 236, hh); p.weapons.forEach((w, i) => { const key = i === wi ? "Ctrl" : i === (wi + 1) % n ? "Space" : "", am = p.ammo[w], y = b - hh - 12 + i * 20; say(ctx, key, r - 224, y, { size: 12, align: "left", width: 3, color: "#8ae8ff" }); FX.disc(ctx, r - 172, y, 4.4); FX.ink(ctx, DATA.weapons[w].color, 1.6, INK); say(ctx, DATA.weapons[w].name + (am !== undefined ? ` (${am})` : ""), r - 160, y, { size: 13, align: "left", width: 3, color: i === wi ? "#ffe27a" : "#fff" }); }); say(ctx, `${Math.round(p.speed * 3.6)} km/h`, r - 14, b - 41, { size: 14, align: "right", width: 3, color: "#a0ffc0" }); say(ctx, s.target && s.target.alive ? s.target.name : "T: pick target", r - 224, b - 41, { size: 12, align: "left", width: 3, fit: 130 });
+    const sec = DATA.sectors[s.sectorIdx]; say(ctx, `Score ${s.score}`, cx, v.y + 24, { size: 22, color: "#ffe27a" }); say(ctx, `${sec.name} · Wave ${s.waveIdx + 1} of ${sec.waves.length} · ${SIM.aliveEnemies(s).length} hostiles`, cx, v.y + 48, { size: 13, width: 4 }); if (s.msg) say(ctx, tidy(s.msg), cx, b - 14, { size: 14, width: 4, color: "#ffe9a0", fit: 420 }); prev.waveT -= v.dt; if (s.warp > 0) say(ctx, "Hyperspace", cx, 120, { size: 46, width: 12, color: "#ffc0f4" }); else if (prev.waveT > 0) { ctx.globalAlpha = Math.min(1, prev.waveT * 2); say(ctx, `Wave ${s.waveIdx + 1}`, cx, 120, { size: 50, width: 13, color: "#ffc0f4" }); ctx.globalAlpha = 1; }
   }
+  function overlay(ctx, s, v) { const dead = s.screen === "dead"; ctx.fillStyle = dead ? "rgba(40,4,30,.66)" : "rgba(40,16,80,.6)"; ctx.fillRect(v.x, v.y, v.w, v.h); say(ctx, dead ? "Fighter lost" : "Victory!", W / 2, 116, { size: 66, width: 16, color: dead ? "#ffb0b8" : "#ffe27a" }); turntable(ctx, s.fighterId, W / 2, 236, 1.25, dead ? 0.4 : v.t * 0.8, dead ? 0.8 : 0); say(ctx, dead ? "Your wingmates cover the retreat" : "All sectors cleared", W / 2, 340, { size: 19 }); say(ctx, `Score ${s.score}`, W / 2, 380, { size: 30, color: "#ffc0f4" }); say(ctx, `${s.kills} kill${s.kills === 1 ? "" : "s"} · ${s.stats.shots ? Math.round(100 * s.stats.hits / s.stats.shots) : 0}% accuracy`, W / 2, 412, { size: 16 }); say(ctx, "Press Enter for the hangar", W / 2, 458, { size: 22, color: "#ffe27a" }); }
 
-  function drawOverlay(s, ctx) {
-    if (!["dead", "victory"].includes(s.screen)) return;
-    ctx.fillStyle = "rgba(0,0,0,0.72)"; ctx.fillRect(0, 0, W, H);
-    const win = s.screen === "victory";
-    const col = win ? "#7fd4ff" : "#ff5040";
-    FX && FX.glow && FX.glow(ctx, W / 2, H / 2 - 40, 140, win ? "#7fd4ff" : "#ff5040", 0.3);
-    ctx.fillStyle = col; ctx.font = "bold 34px monospace"; ctx.textAlign = "center";
-    ctx.fillText(win ? "HYPERLANE SECURED" : "FIGHTER LOST", W / 2, H / 2 - 40);
-    ctx.fillStyle = "#fff"; ctx.font = "15px monospace";
-    ctx.fillText(s.msg, W / 2, H / 2 + 2);
-    ctx.font = "13px monospace"; ctx.fillStyle = "#9cf";
-    ctx.fillText(`Score ${s.score} — Kills ${s.kills} — Acc ${s.stats.shots ? Math.round(100 * s.stats.hits / s.stats.shots) : 0}%`, W / 2, H / 2 + 30);
-    ctx.fillStyle = "#ffe9a0";
-    ctx.fillText(win ? "ENTER — hangar   ESC — hangar" : "ENTER — retry   ESC — hangar", W / 2, H / 2 + 62);
-    ctx.textAlign = "left";
-  }
-
-  function drawSetup(s, ctx) {
-    // deep space backdrop
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, "#050a1a"); g.addColorStop(0.6, "#0a1428"); g.addColorStop(1, "#030612");
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    // starfield
-    for (let i = 0; i < 160; i++) {
-      const sx = (i * 137) % W, sy = (i * 89) % H;
-      const tw = 0.4 + 0.6 * Math.abs(Math.sin(s.time * 2 + i));
-      ctx.globalAlpha = tw * 0.7; ctx.fillStyle = i % 5 === 0 ? "#ffd9a8" : "#cfe4ff";
-      ctx.fillRect(sx, sy, i % 7 === 0 ? 2 : 1, i % 7 === 0 ? 2 : 1);
-    }
-    ctx.globalAlpha = 1;
-    // nebula
-    const ng = ctx.createRadialGradient(W / 2, 60, 0, W / 2, 60, 380);
-    ng.addColorStop(0, "rgba(120,70,200,0.12)"); ng.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = ng; ctx.fillRect(0, 0, W, H);
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#b46bff"; ctx.font = "bold 36px monospace";
-    ctx.fillText("HYPERLANE WINGMATES", W / 2, 66);
-    ctx.fillStyle = "#7fd4ff"; ctx.font = "bold 13px monospace";
-    ctx.fillText(DATA.tagline, W / 2, 88);
-    ctx.fillStyle = "#9cf"; ctx.font = "12px monospace";
+  // ---------- hangar ----------
+  const fighterBox = i => ({ x: 28 + (i % 5) * 182, y: 92 + Math.floor(i / 5) * 86, w: 176, h: 80 });
+  const weaponBox = i => ({ x: 28 + (i % 4) * 228, y: 196 + Math.floor(i / 4) * 78, w: 220, h: 70 });
+  const deviceBox = i => ({ x: 28 + i * 228, y: 384, w: 220, h: 60 });
+  function turntable(ctx, id, x, y, k, yaw, roll) { const c = { x: FLY.cam.x, y: FLY.cam.y }; FLY.look({ x: 0, y: 0, z: 0 }, 0, 0, x, y); FLY.model(ctx, own(id), { pos: FLY.ahead(0, 0, 80), yaw, pitch: -0.28, roll: roll || 0, scale: k, colors: colors(HULL[SIM.fighterById(id).nation]), ink: INK }); FLY.cam.x = c.x; FLY.cam.y = c.y; }
+  function card(ctx, b, on, c) { FX.box(ctx, b.x, b.y + 3, b.w, b.h, 12); ctx.fillStyle = INK; ctx.fill(); FX.box(ctx, b.x, b.y, b.w, b.h, 12); FX.ink(ctx, on ? FX.fade(ctx, 0, b.y, 0, b.y + b.h, c) : FX.fade(ctx, 0, b.y, 0, b.y + b.h, ["rgba(88,56,150,.92)", "rgba(52,28,102,.92)"]), on ? 4 : 3, on ? "#fff" : INK); }
+  function setup(ctx, s, v) {
+    const t = v.t; prev = null; FLY.clear(); FX.clear(); FLY.look({ x: 0, y: 0, z: 0 }, Math.sin(t * 0.07) * 0.08, 0, W / 2, H / 2); sky(ctx, v, 0); FLY.dust(ctx, 60, "#ffe4fa"); ctx.fillStyle = "rgba(30,10,64,.35)"; ctx.fillRect(v.x, v.y, v.w, v.h); say(ctx, "HYPERLANE WINGMATES", W / 2, 38, { size: 50, width: 15, color: FX.fade(ctx, 0, 14, 0, 62, ["#fff", "#ff9ae0", "#a06aff"]), fit: 880 });
     if (s.screen === "select") {
-      // fighter grid
-      const perRow = 5, cw = 176, ch = 74, x0 = (W - perRow * cw) / 2, y0 = 130;
-      DATA.fighters.forEach((f, i) => {
-        const cx = x0 + (i % perRow) * cw, cy = y0 + Math.floor(i / perRow) * ch;
-        const sel = f.id === s.fighterId;
-        const nat = DATA.nations.find(n => n.id === f.nation);
-        // card
-        ctx.fillStyle = sel ? "rgba(42,58,90,0.9)" : "rgba(10,18,32,0.85)";
-        ctx.fillRect(cx, cy, cw - 8, ch - 8);
-        ctx.strokeStyle = sel ? "#ffe9a0" : nat ? nat.color + "88" : "#234";
-        ctx.lineWidth = sel ? 2 : 1;
-        ctx.strokeRect(cx, cy, cw - 8, ch - 8);
-        // nation accent bar
-        if (nat) { ctx.fillStyle = nat.color; ctx.fillRect(cx, cy, 4, ch - 8); }
-        ctx.fillStyle = nat ? nat.color : "#fff"; ctx.font = "bold 12px monospace";
-        ctx.fillText(f.name, cx + (cw - 8) / 2, cy + 20);
-        ctx.fillStyle = "#89a"; ctx.font = "10px monospace";
-        ctx.fillText(`${f.role} · HP${f.hull} SP${f.shield} · ${f.hardpoints}hp`, cx + (cw - 8) / 2, cy + 40);
-        ctx.fillText(`SPD${f.speed} TURN${f.turn}`, cx + (cw - 8) / 2, cy + 56);
-      });
-      ctx.fillStyle = "#ffe9a0"; ctx.font = "bold 14px monospace";
-      ctx.fillText("Click a fighter — ENTER to continue", W / 2, H - 30);
-      ctx.fillStyle = "#678"; ctx.font = "11px monospace";
-      ctx.fillText("WASD pitch/yaw · SHIFT afterburn · mouse-free dogfight", W / 2, H - 12);
-    } else if (s.screen === "loadout") {
-      const f = SIM.fighterById(s.fighterId);
-      const nat = DATA.nations.find(n => n.id === f.nation);
-      ctx.fillStyle = "#fff"; ctx.font = "bold 20px monospace";
-      ctx.fillText(`${f.name}`, W / 2, 128);
-      ctx.fillStyle = nat ? nat.color : "#9cf"; ctx.font = "12px monospace";
-      ctx.fillText(`${f.role.toUpperCase()} · ${f.hardpoints} HARDPOINTS · ${f.desc || ""}`, W / 2, 148);
-      const wids = Object.keys(DATA.weapons);
-      const x0 = 90, cw = 180, ch = 60;
-      wids.forEach((wid, i) => {
-        const cx = x0 + (i % 4) * (cw + 14), cy = 168 + Math.floor(i / 4) * (ch + 10);
-        const inLoad = s.loadout.includes(wid);
-        const w = DATA.weapons[wid];
-        ctx.fillStyle = inLoad ? "rgba(42,74,42,0.9)" : "rgba(10,18,32,0.85)";
-        ctx.fillRect(cx, cy, cw, ch);
-        ctx.strokeStyle = inLoad ? "#40ff90" : "#234";
-        ctx.lineWidth = inLoad ? 2 : 1;
-        ctx.strokeRect(cx, cy, cw, ch);
-        ctx.fillStyle = inLoad ? "#40ff90" : "#9cf"; ctx.font = "bold 12px monospace";
-        ctx.fillText(w.name, cx + cw / 2, cy + 22);
-        ctx.fillStyle = "#678"; ctx.font = "10px monospace";
-        ctx.fillText(`DMG${w.dmg} ROF${w.rof}/s RNG${w.range}`, cx + cw / 2, cy + 40);
-        if (w.ammo !== undefined) ctx.fillText(`ammo ${w.ammo}`, cx + cw / 2, cy + 52);
-      });
-      // devices row
-      ctx.fillStyle = "#fff"; ctx.font = "bold 15px monospace";
-      ctx.fillText("Devices (click to toggle, max 2)", W / 2, 168 + Math.ceil(wids.length / 4) * (ch + 10) + 18);
-      const dids = Object.keys(DATA.devices);
-      const dy = 168 + Math.ceil(wids.length / 4) * (ch + 10) + 36;
-      dids.forEach((did, i) => {
-        const cx = x0 + i * 190;
-        const inLoad = s.devices.includes(did);
-        const d = DATA.devices[did];
-        ctx.fillStyle = inLoad ? "rgba(74,42,74,0.9)" : "rgba(10,18,32,0.85)";
-        ctx.fillRect(cx, dy, 180, 44);
-        ctx.strokeStyle = inLoad ? "#c07fff" : "#234";
-        ctx.lineWidth = inLoad ? 2 : 1;
-        ctx.strokeRect(cx, dy, 180, 44);
-        ctx.fillStyle = inLoad ? "#e0b0ff" : "#9cf"; ctx.font = "bold 11px monospace";
-        ctx.fillText(d.name, cx + 90, dy + 18);
-        ctx.fillStyle = "#678"; ctx.font = "9px monospace";
-        ctx.fillText(d.desc, cx + 90, dy + 34);
-      });
-      ctx.fillStyle = "#ffe9a0"; ctx.font = "bold 14px monospace";
-      ctx.fillText(`Loadout: ${s.loadout.join(", ") || "(empty)"} + devices [${s.devices.join(", ")}] — ENTER to launch`, W / 2, H - 24);
+      say(ctx, "Pick your fighter. Hold the lane.", W / 2, 76, { size: 16 }); DATA.fighters.forEach((f, i) => { const b = fighterBox(i), on = f.id === s.fighterId, n = HULL[f.nation]; card(ctx, b, on, ["#b06af0", "#6c34b8"]); FX.box(ctx, b.x + 5, b.y + 5, 5, b.h - 10, 2.5); ctx.fillStyle = n[1]; ctx.fill(); turntable(ctx, f.id, b.x + 52, b.y + 42, 0.5, on ? t * 1.4 : 2.5, 0); say(ctx, f.name, b.x + 94, b.y + 28, { size: 13, align: "left", width: 3, fit: 78, color: on ? "#ffe27a" : "#fff" }); say(ctx, f.role[0].toUpperCase() + f.role.slice(1), b.x + 94, b.y + 47, { size: 11, align: "left", width: 2.5, color: "#d8c8ff" }); for (let k = 0; k < f.hardpoints; k++) { FX.disc(ctx, b.x + 99 + k * 13, b.y + 63, 4); FX.ink(ctx, "#ffb03a", 1.5, INK); } });
+      const f = SIM.fighterById(s.fighterId), y = 444; FX.box(ctx, 28, y, 904, 60, 14); FX.ink(ctx, "rgba(44,22,86,.94)", 3, INK); say(ctx, f.name, 46, y + 20, { size: 19, align: "left", color: "#ffe27a" }); say(ctx, `${f.desc} · ${DATA.nations.find(n => n.id === f.nation).name}`, 46, y + 43, { size: 12, align: "left", width: 3, fit: 300 }); [["Hull", f.hull, 190, ["#ff9ac0", "#e0306a"]], ["Shield", f.shield, 100, ["#8af0ff", "#2a8ae0"]], ["Armor", f.armor, 90, ["#ffe08a", "#f09a2a"]], ["Speed", f.speed, 145, ["#a0ffc0", "#2aa86a"]], ["Turning", f.turn, 2.1, ["#e0b0ff", "#9a4af0"]]].forEach(([n, a, m, c], i) => { const x = 366 + i * 112; say(ctx, `${n} ${a}`, x, y + 18, { size: 12, align: "left", width: 3 }); FX.bar(ctx, x, y + 33, 100, 13, a / m, c); }); say(ctx, "Click a fighter, then press Enter", W / 2, 522, { size: 17, color: "#ffe27a" });
+    } else {
+      const f = SIM.fighterById(s.fighterId); FX.box(ctx, 28, 78, 904, 92, 16); FX.ink(ctx, "rgba(44,22,86,.9)", 3, INK); turntable(ctx, s.fighterId, 130, 124, 0.95, t * 0.8, 0); say(ctx, f.name, 236, 108, { size: 25, align: "left", color: "#ffe27a" }); say(ctx, `Choose up to ${f.hardpoints} weapon${f.hardpoints > 1 ? "s" : ""} and 2 devices`, 236, 141, { size: 15, align: "left" }); for (let i = 0; i < f.hardpoints; i++) { const x = 884 - (f.hardpoints - 1 - i) * 40, w = s.loadout[i]; FX.box(ctx, x - 16, 108, 32, 32, 8); FX.ink(ctx, w ? DATA.weapons[w].color : "rgba(20,8,40,.8)", 2.5, w ? "#fff" : "#8a70c0"); } say(ctx, "Weapons", 34, 184, { size: 15, align: "left", width: 4 });
+      Object.keys(DATA.weapons).forEach((id, i) => { const b = weaponBox(i), w = DATA.weapons[id], on = s.loadout.includes(id); card(ctx, b, on, ["#3ab88a", "#1c7060"]); const cx = b.x + 32, cy = b.y + 35; FX.glow(ctx, cx, cy, 34, w.color, 0.8); ctx.save(); ctx.translate(cx, cy); ctx.rotate(-0.7); if (w.kind === "missile") { FX.poly(ctx, [-12, -8, -6, 0, -12, 8, -16, 0]); FX.ink(ctx, "#d8482c", 2, INK); FX.box(ctx, -12, -4.4, 24, 8.8, 4); FX.ink(ctx, w.color, 2, INK); } else if (w.kind === "flak") for (const [x, y] of [[-10, -6], [-2, 5], [6, -5], [11, 5], [-12, 7]]) { FX.disc(ctx, x, y, 4); FX.ink(ctx, w.color, 1.8, INK); } else for (const y of w.kind === "slug" ? [0] : [-5, 5]) { FX.box(ctx, -16, y - 3, 32, 6, 3); FX.ink(ctx, w.color, 2, INK); FX.box(ctx, -12, y - 1, 24, 2, 1); ctx.fillStyle = "#fff"; ctx.fill(); } ctx.restore(); say(ctx, w.name, b.x + 62, b.y + 21, { size: 15, align: "left", width: 3.5 }); say(ctx, `Damage ${w.dmg} · Range ${w.range}`, b.x + 62, b.y + 41, { size: 11, align: "left", width: 2.5, color: "#e0d0ff" }); say(ctx, `${(1 / w.rof).toFixed(1)} shots a second${w.ammo !== undefined ? ` · Ammo ${w.ammo}` : ""}`, b.x + 62, b.y + 56, { size: 11, align: "left", width: 2.5, color: "#e0d0ff", fit: 152 }); });
+      say(ctx, "Devices", 34, 372, { size: 15, align: "left", width: 4 }); Object.keys(DATA.devices).forEach((id, i) => { const b = deviceBox(i), d = DATA.devices[id], on = s.devices.includes(id); card(ctx, b, on, ["#e08a3a", "#a04a2c"]); FX.disc(ctx, b.x + 30, b.y + 30, 18); FX.ink(ctx, ["#6ae09a", "#5ac8ff", "#ffb03a", "#c88aff"][i], 2.5, INK); FX.text(ctx, "+◆»?"[i], b.x + 30, b.y + 31, { font: FONT, size: 22, color: "#fff" }); say(ctx, d.name, b.x + 58, b.y + 22, { size: 14, align: "left", width: 3.5 }); say(ctx, d.desc, b.x + 58, b.y + 41, { size: 11, align: "left", width: 2.5, color: "#e0d0ff" }); });
+      [["Arrows", "Steer"], ["W / S", "Throttle"], ["Ctrl", "Fire A"], ["Space", "Fire B"], ["X", "Swap"], ["T", "Target"], ["Shift", "Boost"], ["1 to 3", "Devices"]].forEach(([k, n], i) => { const x = 40 + i * 113, w = 18 + k.length * 6.4; FX.box(ctx, x, 458, w, 21, 6); FX.ink(ctx, "#f6ecff", 2, INK); FX.text(ctx, k, x + w / 2, 469, { font: FONT, size: 11, color: INK }); say(ctx, n, x + w + 5, 469, { size: 11, align: "left", width: 2.5 }); }); say(ctx, s.loadout.length ? "Press Enter to launch. Esc to go back." : "Pick at least one weapon", W / 2, 509, { size: 20, color: s.loadout.length ? "#ffe27a" : "#ffb0a0" });
     }
-    ctx.textAlign = "left";
   }
+  /** Menu item under a point on the page: { kind: "fighter" | "weapon" | "device", id } or null. */
+  function itemAt(s, px, py) { const v = FX.view, x = v.x + px / window.innerWidth * v.w, y = v.y + py / window.innerHeight * v.h, find = (kind, ids, box) => { const i = ids.findIndex((id, k) => { const b = box(k); return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; }); return i < 0 ? null : { kind, id: ids[i] }; }; if (s.screen === "select") return find("fighter", DATA.fighters.map(f => f.id), fighterBox); if (s.screen === "loadout") return find("weapon", Object.keys(DATA.weapons), weaponBox) || find("device", Object.keys(DATA.devices), deviceBox); return null; }
 
-  GF.RENDER = { render, W, H };
+  function render(s, ctx) { const v = FX.begin(ctx, W, H); if (["select", "loadout"].includes(s.screen)) { setup(ctx, s, v); return; } battle(ctx, s, v); FX.vignette(ctx, 0.45, "#100428"); hurt = Math.max(0, hurt - v.dt); if (hurt > 0) FX.vignette(ctx, Math.min(1, hurt * 2.2), "#ff2a5a"); if (s.screen !== "play") overlay(ctx, s, v); else hud(ctx, s, v); }
+  GF.RENDER = { render, itemAt, W, H };
   if (typeof module !== "undefined" && module.exports) module.exports = GF.RENDER;
 })();

@@ -4,7 +4,6 @@
   const SIM = GF.SIM, RENDER = GF.RENDER, DATA = GF.DATA;
   const canvas = document.getElementById("game");
   const ctx = canvas.getContext("2d");
-  canvas.width = RENDER.W; canvas.height = RENDER.H;
 
   let s = SIM.newGame();
   const keys = {};
@@ -49,37 +48,16 @@
 
   // ---- menu clicks ----
   canvas.addEventListener("click", (ev) => {
-    const r = canvas.getBoundingClientRect();
-    const x = (ev.clientX - r.left) * (RENDER.W / r.width);
-    const y = (ev.clientY - r.top) * (RENDER.H / r.height);
-    if (s.screen === "select") {
-      const perRow = 5, cw = 176, ch = 74, x0 = (RENDER.W - perRow * cw) / 2, y0 = 130;
-      DATA.fighters.forEach((f, i) => {
-        const cx = x0 + (i % perRow) * cw, cy = y0 + Math.floor(i / perRow) * ch;
-        if (x >= cx && x < cx + cw - 8 && y >= cy && y < cy + ch - 8) s.fighterId = f.id;
-      });
-    } else if (s.screen === "loadout") {
-      const wids = Object.keys(DATA.weapons);
-      const x0 = 90, cw = 180, ch = 60;
-      wids.forEach((wid, i) => {
-        const cx = x0 + (i % 4) * (cw + 14), cy = 160 + Math.floor(i / 4) * (ch + 10);
-        if (x >= cx && x < cx + cw && y >= cy && y < cy + ch) {
-          const i2 = s.loadout.indexOf(wid);
-          if (i2 >= 0) s.loadout.splice(i2, 1);
-          else if (s.loadout.length < SIM.fighterById(s.fighterId).hardpoints) s.loadout.push(wid);
-        }
-      });
-      const dids = Object.keys(DATA.devices);
-      const dy = 160 + Math.ceil(wids.length / 4) * (ch + 10) + 34;
-      dids.forEach((did, i) => {
-        const cx = x0 + i * 190;
-        if (x >= cx && x < cx + 180 && y >= dy && y < dy + 44) {
-          const i2 = s.devices.indexOf(did);
-          if (i2 >= 0) s.devices.splice(i2, 1);
-          else if (s.devices.length < 2) s.devices.push(did);
-        }
-      });
-    }
+    const hit = RENDER.itemAt(s, ev.clientX, ev.clientY);
+    if (!hit) return;
+    const toggle = (list, max) => {
+      const at = list.indexOf(hit.id);
+      if (at >= 0) list.splice(at, 1);
+      else if (list.length < max) list.push(hit.id);
+    };
+    if (hit.kind === "fighter") s.fighterId = hit.id;
+    else if (hit.kind === "weapon") toggle(s.loadout, SIM.fighterById(s.fighterId).hardpoints);
+    else toggle(s.devices, 2);
   });
 
   function input() {
