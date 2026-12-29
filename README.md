@@ -8,6 +8,9 @@ Pick from 20 fighters, tune the loadout and fight through hyperspace sectors in 
 
 **Play it:** https://hyperlane-wingmates.vercel.app
 
+
+![hyperlane-wingmates Architecture](docs/architecture.svg)
+
 ## Features
 
 - **20 selectable fighters** — angel/ace-themed hulls across 4
