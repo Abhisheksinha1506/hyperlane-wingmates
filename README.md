@@ -8,8 +8,29 @@ Pick from 20 fighters, tune the loadout and fight through hyperspace sectors in 
 
 **Play it:** https://hyperlane-wingmates.vercel.app
 
-
 ![hyperlane-wingmates Architecture](docs/architecture.svg)
+
+<details>
+<summary>Technical Architecture &amp; Audit Flowchart (Mermaid)</summary>
+
+```mermaid
+flowchart TB
+    subgraph Entry["1. Entry & Interface (JavaScript/HTML)"]
+        UI["render.js, sim.js"]
+    end
+    subgraph Core["2. Audited Code Modules"]
+        Logic["shipModel, makeShip, newGame, fighterById"]
+    end
+    subgraph Data["3. State, Assets & Integrations"]
+        Store["Local Runtime"]
+        Audit["[AUDIT] No CI/CD workflow (.github/workflows)"]
+    end
+    UI -->|"Invokes / Events"| Logic
+    Logic -->|"Reads / Writes"| Store
+    Logic -.->|"Audit Finding"| Audit
+```
+
+</details>
 
 ## Features
 
